@@ -376,8 +376,7 @@ final class HostsModel: ObservableObject {
         steps.append("restart rex-user.service, the Rex server your Mac connects to")
         var note: String?
         if !host.sessions.isEmpty {
-            note = "Open sessions on \(label): \(host.sessions.joined(separator: ", ")). They may close when the server restarts"
-                + (host.hasRexurrect ? "; rexurrect will have saved them first." : ", and this host has no rexurrect to save them.")
+            note = "Open sessions on \(label): \(host.sessions.joined(separator: ", ")). Rex brings them back after the restart, but what's running in them stops; Rex resumes Claude Code and Codex."
         }
         return Plan(upgrading: upgrading, target: target,
                     title: upgrading ? "Upgrade Rex on \(label)?" : "Restart Rex on \(label)?",
@@ -541,7 +540,7 @@ final class HostsModel: ObservableObject {
                            title: host.serverPending ? "Restart the server onto its new version" : "Restart the server",
                            subtitle: host.serverPending ? "A newer server is installed and waiting" : "Stops and starts the Rex server on this Mac",
                            icon: "server"))
-        items.append(.init(id: "note", title: "Restarting the server closes every terminal on this Mac, agents included; rexurrect restores the sessions",
+        items.append(.init(id: "note", title: "Restarting the server closes every terminal on this Mac, agents included; Rex brings the sessions back and resumes Claude Code and Codex",
                            icon: "terminal"))
         items.append(.init(id: "cancel", title: "Cancel"))
         let title = appTarget != nil ? "Update Rex on this Mac?" : "Restart Rex's server on this Mac?"
@@ -569,12 +568,12 @@ final class HostsModel: ObservableObject {
         var choices: [MacStep] = []
         if let b = appTarget {
             alert.messageText = "Update Rex on this Mac?"
-            alert.informativeText = "App \(host.appVersion ?? "?") → build \(b). Rex relaunches and your terminals keep running.\n\nRestarting the server as well closes every terminal on this Mac, agents included; rexurrect restores the sessions."
+            alert.informativeText = "App \(host.appVersion ?? "?") → build \(b). Rex relaunches and your terminals keep running.\n\nRestarting the server as well closes every terminal on this Mac, agents included; Rex brings the sessions back and resumes Claude Code and Codex."
             alert.addButton(withTitle: "Update and Restart Server"); choices.append(.both)
             alert.addButton(withTitle: "Update App Only"); choices.append(.app)
         } else {
             alert.messageText = "Restart Rex's server on this Mac?"
-            alert.informativeText = "This closes every terminal on this Mac, agents included; rexurrect restores the sessions."
+            alert.informativeText = "This closes every terminal on this Mac, agents included; Rex brings the sessions back and resumes Claude Code and Codex."
             alert.addButton(withTitle: "Restart Server"); choices.append(.server)
         }
         alert.addButton(withTitle: "Cancel")
@@ -627,6 +626,33 @@ final class HostsModel: ObservableObject {
                 }
             }
             self?.finish(host.id, .failed("The server didn't come back"))
+        }
+    }
+
+    /// Runs the Update Everything… action (update_all.lua in Rex's config):
+    /// updates on this Mac and every machine, in a session of their own, which
+    /// it then opens in the Rex app.
+    func updateEverything() {
+        NSRunningApplication.runningApplications(withBundleIdentifier: RexTracker.bundleID).first?.activate()
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Run it as the Rex app on this Mac (-C), so the session.select it
+            // queues for its new session goes to that app.
+            let r: Shell.Result
+            if let client = Self.macClientID() {
+                r = RexCLI.runLong(["--timeout", "30s", "do", "-C", client, "update_all"])
+            } else {
+                r = Shell.Result(status: 1, output: "", error: "The Rex app on this Mac isn't connected.")
+            }
+            if !r.ok {
+                let why = r.error.trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.async {
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn't start Update Everything"
+                    alert.informativeText = why.isEmpty ? "Is update_all.lua loaded from Rex's init.lua?" : why
+                    NSApp.activate(ignoringOtherApps: true)
+                    alert.runModal()
+                }
+            }
         }
     }
 
@@ -720,6 +746,13 @@ struct HostsWidget: View {
                         Text("Checked \(checked.formatted(date: .omitted, time: .shortened))")
                     }
                     Spacer()
+                    Button {
+                        model.updateEverything()
+                    } label: {
+                        Label("Update Everything", systemImage: "square.and.arrow.down.on.square")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Run Update Everything… in Rex: updates here and on every machine")
                     Button {
                         model.refresh(full: true)
                     } label: {
