@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 
 /// What one Rex server is running versus what's available for it.
 struct HostVersionInfo: Identifiable, Equatable {
@@ -134,6 +135,10 @@ final class HostsModel: ObservableObject {
         let listed = (RexCLI.json(["api", "call", "hosts.list"])?["hosts"] as? [[String: Any]] ?? [])
             .compactMap { h -> (String, String)? in
                 guard let label = h["label"] as? String else { return nil }
+                // A host reached over ssh:// is SSH'd to by that name, not its label.
+                let ssh = (h["endpoints"] as? [String] ?? []).first { $0.hasPrefix("ssh://") }
+                    .map { String($0.dropFirst(6)) }
+                Self.sshNames.withLock { $0[label] = ssh }
                 return (label, h["icon"] as? String ?? "server.rack")
             }
 
@@ -143,7 +148,7 @@ final class HostsModel: ObservableObject {
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: listed.count) { i in
                 let label = listed[i].0
-                if let f = Self.remoteFacts(ssh: label.lowercased()) {
+                if let f = Self.remoteFacts(ssh: Self.sshName(label)) {
                     lock.lock(); newFacts[label] = f; lock.unlock()
                 }
             }
@@ -229,7 +234,7 @@ final class HostsModel: ObservableObject {
             // The facts may be hours old, and this is when they matter: a server
             // that took the socket without Tailscale is the usual reason after a
             // restart, and Restart can fix it.
-            if let f = Self.remoteFacts(ssh: label.lowercased()) {
+            if let f = Self.remoteFacts(ssh: Self.sshName(label)) {
                 row.installed = f.installed
                 row.hasRexurrect = f.hasRexurrect
                 row.strayServer = f.hasUserUnit && f.stray
@@ -283,6 +288,13 @@ final class HostsModel: ObservableObject {
             row.status = .upToDate
         }
         return row
+    }
+
+    private static let sshNames = Mutex<[String: String]>([:])
+
+    /// The SSH destination for a Rex host: its ssh:// endpoint, else its label in lower case.
+    static func sshName(_ label: String) -> String {
+        sshNames.withLock { $0[label] } ?? label.lowercased()
     }
 
     private static func remoteFacts(ssh host: String) -> RemoteFacts? {
@@ -428,7 +440,7 @@ final class HostsModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = p.title
         var info = [p.versions.replacingOccurrences(of: " → ", with: "\n")]
-        info.append("Over SSH to \(label.lowercased()), this will:\n" + p.steps.map { "• " + $0 }.joined(separator: "\n"))
+        info.append("Over SSH to \(Self.sshName(label)), this will:\n" + p.steps.map { "• " + $0 }.joined(separator: "\n"))
         if let note = p.sessionsNote { info.append(note) }
         alert.informativeText = info.joined(separator: "\n\n")
         alert.addButton(withTitle: p.action)
@@ -477,7 +489,7 @@ final class HostsModel: ObservableObject {
 
             """
 
-            let r = Shell.ssh(label.lowercased(), script: script)
+            let r = Shell.ssh(Self.sshName(label), script: script)
             guard r.ok else {
                 let reason = (r.error.split(separator: "\n").last.map(String.init) ?? "")
                     .trimmingCharacters(in: .whitespaces)
@@ -677,6 +689,13 @@ final class HostsModel: ObservableObject {
 /// Debian-style version comparison, enough for Rex's version strings.
 enum Versions {
     static func compare(_ a: String, _ b: String) -> ComparisonResult {
+        // The server says 0.1.0-snapshot.2813 and apt says 0.1.0~alpha.2813 for
+        // the same build, so compare those by base version, then build number.
+        if let x = numbered(a), let y = numbered(b) {
+            let base = compare(x.base, y.base)
+            if base != .orderedSame { return base }
+            return x.build == y.build ? .orderedSame : (x.build < y.build ? .orderedAscending : .orderedDescending)
+        }
         let ta = tokens(a), tb = tokens(b)
         for i in 0..<max(ta.count, tb.count) {
             let x = i < ta.count ? ta[i] : nil
@@ -715,6 +734,12 @@ enum Versions {
         return out
     }
 
+    /// Numbered builds: 0.1.0-snapshot.2813 (server) or 0.1.0~alpha.2813 (apt).
+    static func numbered(_ v: String) -> (base: String, build: Int)? {
+        guard let m = v.wholeMatch(of: #/(\d+\.\d+\.\d+)[-~][a-z]+\.(\d+)/#), let n = Int(m.2) else { return nil }
+        return (String(m.1), n)
+    }
+
     /// Snapshot builds are numbered by their Unix build time: 0.0.<seconds>-g<commit>.
     static func date(_ version: String) -> Date? {
         let parts = version.split(separator: ".")
@@ -726,6 +751,7 @@ enum Versions {
     static func describe(_ version: String?) -> String {
         guard let version else { return "unknown" }
         if let d = date(version) { return "\(d.formatted(date: .abbreviated, time: .shortened)) build (\(version))" }
+        if let n = numbered(version) { return "build \(n.build)" }
         return version
     }
 }
