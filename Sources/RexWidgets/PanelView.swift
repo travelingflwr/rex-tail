@@ -4,6 +4,8 @@ final class PanelModel: ObservableObject {
     @Published var status = ""
     /// Set by the panel controller: widen (positive) or narrow the panel, in points.
     var resize: ((CGFloat) -> Void)?
+    @Published var pinned = false
+    var togglePin: (() -> Void)?
     let weather = WeatherModel()
     let agents = AgentsModel()
     let hosts = HostsModel()
@@ -14,10 +16,23 @@ struct PanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Rex's Tail")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+            HStack {
+                Text("Rex's Tail")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button { model.togglePin?() } label: {
+                    Image(systemName: model.pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 12, weight: .semibold))
+                        .rotationEffect(.degrees(model.pinned ? 0 : 45))
+                        .foregroundStyle(model.pinned ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(model.pinned ? "Unpin: tuck into the edge drawer" : "Pin: keep it open beside Rex")
+            }
+            .padding(.horizontal, 4)
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(spacing: 12) {

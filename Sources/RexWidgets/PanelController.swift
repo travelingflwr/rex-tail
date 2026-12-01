@@ -42,6 +42,15 @@ final class PanelController {
     private var animating = false
     private var pointerLeftAt: Date?
 
+    /// Pinned, the panel docks beside Rex and narrows it to fit. Unpinned (the
+    /// default), it lives in the edge drawer and slides out over Rex on hover.
+    private var pinned: Bool {
+        didSet {
+            UserDefaults.standard.set(pinned, forKey: "panelPinned")
+            if model.pinned != pinned { model.pinned = pinned }
+        }
+    }
+
     private(set) var wantsVisible: Bool {
         didSet { UserDefaults.standard.set(wantsVisible, forKey: "panelVisible") }
     }
@@ -50,11 +59,14 @@ final class PanelController {
         self.tracker = tracker
         self.model = model
         wantsVisible = UserDefaults.standard.object(forKey: "panelVisible") as? Bool ?? true
+        pinned = UserDefaults.standard.bool(forKey: "panelPinned")
+        model.pinned = pinned
         panel = Self.makePanel(model: model, cornerRadius: cornerRadius)
         handle = Self.makeHandle()
 
         tracker.onChange = { [weak self] in self?.update() }
         model.resize = { [weak self] delta in self?.resize(by: delta) }
+        model.togglePin = { [weak self] in self?.togglePin() }
         // Rex reports moves as they happen, but polling quickly while a mouse
         // button is down keeps the panel glued on during a drag.
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
@@ -66,6 +78,17 @@ final class PanelController {
         wantsVisible.toggle()
         if wantsVisible {
             roomMadeFor = nil
+        } else {
+            restoreRoom()
+        }
+        update()
+    }
+
+    func togglePin() {
+        pinned.toggle()
+        if pinned {
+            roomMadeFor = nil
+            drawerOpen = false
         } else {
             restoreRoom()
         }
@@ -88,6 +111,11 @@ final class PanelController {
         let rexInFront = tracker.isActive || NSApp.isActive
         guard rexInFront, tracker.isRunning, !tracker.isHidden, var state = tracker.windowState(),
               !state.isMinimized, tracker.isOnScreenInCurrentSpace() else { return enterDrawer() }
+        guard pinned else {
+            // Remember Rex's screen, so the drawer opens on the display Rex is on.
+            lastScreen = screen(for: state.frame)
+            return enterDrawer()
+        }
         lastScreen = screen(for: state.frame)
         leaveDrawer()
 
@@ -147,7 +175,8 @@ final class PanelController {
         if !handle.isVisible { handle.orderFrontRegardless() }
         if drawerOpen, !animating, panel.frame != openFrame(v) { panel.setFrame(openFrame(v), display: true) }
         lastActive = false
-        setStatus(!tracker.isRunning ? "Drawer — Rex isn't running"
+        setStatus(!pinned && tracker.isRunning && tracker.isActive ? "Drawer — pin to keep it open"
+                  : !tracker.isRunning ? "Drawer — Rex isn't running"
                   : tracker.isActive ? "Drawer — Rex is out of sight" : "Drawer — Rex is in the background")
     }
 
