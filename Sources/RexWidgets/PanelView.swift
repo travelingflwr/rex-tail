@@ -2,6 +2,8 @@ import SwiftUI
 
 final class PanelModel: ObservableObject {
     @Published var status = ""
+    /// Set by the panel controller: widen (positive) or narrow the panel, in points.
+    var resize: ((CGFloat) -> Void)?
     let weather = WeatherModel()
     let agents = AgentsModel()
     let hosts = HostsModel()
@@ -17,7 +19,7 @@ struct PanelView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 VStack(spacing: 12) {
                     WeatherWidget(model: model.weather)
                     AgentsWidget(model: model.agents)
@@ -36,6 +38,31 @@ struct PanelView: View {
         .padding(.top, 16)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .overlay(alignment: .leading) { ResizeEdge(model: model) }
+    }
+}
+
+/// The panel's left edge: drag it to make the panel wider or narrower.
+private struct ResizeEdge: View {
+    let model: PanelModel
+    @State private var lastX: CGFloat?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 6)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(DragGesture(minimumDistance: 1)
+                .onChanged { _ in
+                    // Screen coordinates: the panel itself moves while it resizes.
+                    let x = NSEvent.mouseLocation.x
+                    if let last = lastX { model.resize?(last - x) }
+                    lastX = x
+                }
+                .onEnded { _ in lastX = nil })
     }
 }
 

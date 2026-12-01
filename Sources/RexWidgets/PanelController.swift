@@ -12,7 +12,13 @@ final class PanelController {
     private let model: PanelModel
     private let panel: NSPanel
 
-    private let width: CGFloat = 300
+    /// The panel's width, set by dragging its left edge and remembered.
+    private var width: CGFloat = PanelController.savedWidth
+    static let widthRange: ClosedRange<CGFloat> = 300...760
+    private static var savedWidth: CGFloat {
+        let w = UserDefaults.standard.double(forKey: "panelWidth")
+        return w > 0 ? min(max(CGFloat(w), widthRange.lowerBound), widthRange.upperBound) : 540
+    }
     private let gap: CGFloat = 8
     private let minRexWidth: CGFloat = 480
     private let cornerRadius: CGFloat = 16
@@ -48,6 +54,7 @@ final class PanelController {
         handle = Self.makeHandle()
 
         tracker.onChange = { [weak self] in self?.update() }
+        model.resize = { [weak self] delta in self?.resize(by: delta) }
         // Rex reports moves as they happen, but polling quickly while a mouse
         // button is down keeps the panel glued on during a drag.
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
@@ -200,6 +207,36 @@ final class PanelController {
 
     private func setStatus(_ s: String) {
         if model.status != s { model.status = s }
+    }
+
+    // MARK: Resizing
+
+    /// Widens (delta > 0) or narrows the panel. Docked beside Rex, Rex gives up
+    /// the room it needs, and gets back what it gave when the panel narrows.
+    func resize(by delta: CGFloat) {
+        let newWidth = min(max(width + delta, Self.widthRange.lowerBound), Self.widthRange.upperBound)
+        let d = newWidth - width
+        guard abs(d) >= 0.5 else { return }
+        if !inDrawer, let window = tracker.window, let state = tracker.windowState(), !state.isFullScreen,
+           let visible = screen(for: state.frame)?.visibleFrame {
+            if d > 0 {
+                let over = state.frame.maxX + gap + newWidth + gap - visible.maxX
+                if over > 0.5 {
+                    let rexWidth = state.frame.width - over
+                    guard rexWidth >= minRexWidth, tracker.setWindowWidth(rexWidth) else { return }
+                    let given = (shrink.map { CFEqual($0.window, window) ? $0.amount : 0 } ?? 0) + over
+                    shrink = (window, given, rexWidth)
+                }
+            } else if let s = shrink, CFEqual(s.window, window), abs(state.frame.width - s.width) < 2, s.amount > 0 {
+                let back = min(-d, s.amount)
+                if tracker.setWindowWidth(state.frame.width + back) {
+                    shrink = (window, s.amount - back, state.frame.width + back)
+                }
+            }
+        }
+        width = newWidth
+        UserDefaults.standard.set(Double(width), forKey: "panelWidth")
+        update()
     }
 
     // MARK: Layout

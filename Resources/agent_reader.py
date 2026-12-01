@@ -53,10 +53,32 @@ class Log:
 class ClaudeLog(Log):
     def reset(self):
         self.messages, self.turns, self.context, self.model = {}, 0, 0, None
+        self.recap = self.last_prompt = self.pr = self.mode = self.branch = None
+        self.files = []
+
+    def touched(self, path):
+        if path in self.files:
+            self.files.remove(path)
+        self.files.insert(0, path)
+        del self.files[6:]
 
     def consume(self, e):
         side = e.get("isSidechain") is True
         kind = e.get("type")
+        if not side and e.get("gitBranch") not in (None, "", "HEAD"):
+            self.branch = e["gitBranch"]
+        if kind == "system" and e.get("subtype") == "away_summary":
+            self.recap = e.get("content")
+        elif kind == "last-prompt":
+            self.last_prompt = e.get("lastPrompt")
+        elif kind == "pr-link" and e.get("prNumber"):
+            self.pr = {"number": e["prNumber"], "url": e.get("prUrl"), "repo": e.get("prRepository")}
+        elif kind == "permission-mode":
+            self.mode = e.get("permissionMode")
+        elif kind == "attachment":
+            a = e.get("attachment") or {}
+            if a.get("type") == "edited_text_file" and a.get("filename"):
+                self.touched(a["filename"])
         if kind == "assistant":
             m = e.get("message") or {}
             u = m.get("usage")
@@ -69,6 +91,13 @@ class ClaudeLog(Log):
                 self.context = sum(usage)
                 if m.get("model") and m["model"] != "<synthetic>":
                     self.model = m["model"]
+                for part in m.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "tool_use" and \
+                            part.get("name") in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+                        inp = part.get("input") or {}
+                        f = inp.get("file_path") or inp.get("notebook_path")
+                        if f:
+                            self.touched(f)
         elif kind == "user" and not side and e.get("isMeta") is not True:
             c = (e.get("message") or {}).get("content")
             if isinstance(c, str) or (isinstance(c, list) and not any(
@@ -77,7 +106,9 @@ class ClaudeLog(Log):
 
     def stats(self):
         usage = [sum(m[i] for m in self.messages.values()) for i in range(4)]
-        return {"turns": self.turns, "context": self.context, "usage": usage, "model": self.model}
+        return {"turns": self.turns, "context": self.context, "usage": usage, "model": self.model,
+                "recap": self.recap, "lastPrompt": self.last_prompt, "pr": self.pr, "files": self.files,
+                "mode": self.mode, "branch": self.branch}
 
 
 class CodexLog(Log):
@@ -210,6 +241,11 @@ def handle(agent):
         path = claude_transcript(info.get("sessionId", ""), info.get("cwd") or cwd)
         if path:
             result.update(get_log(ClaudeLog, path).stats())
+        try:
+            sl = os.path.join(HOME, ".cache/claude-statusline.d", info.get("sessionId", "") + ".json")
+            result["statusline"] = json.load(open(sl))
+        except Exception:
+            pass
         return result
     result = {"started": process_start(pid)}
     path = codex_paths.get(pid) or codex_rollout(pid, cwd)

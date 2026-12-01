@@ -32,6 +32,27 @@ struct AgentInfo: Identifiable, Equatable {
     var contextWindow: Int?
     var usage = TokenUsage()
     var model: String?
+    // The richer card.
+    var sessionUUID: String?
+    var cwd = ""
+    var recap: String?
+    var lastPrompt: String?
+    var pr: PullRequest?
+    var files: [String] = []
+    var permissionMode: String?
+    var branch: String?
+    var effort: String?
+    var modelName: String?
+    var contextPercent: Int?
+    var cost: SessionCost?
+    var ports: [Int] = []
+    var trail: [TrailEntry] = []
+}
+
+/// One status line an agent reported, and when.
+struct TrailEntry: Equatable {
+    var message: String
+    var date: Date
 }
 
 /// Finds Claude Code and Codex running in Rex panes, on this Mac and on every
@@ -39,6 +60,7 @@ struct AgentInfo: Identifiable, Equatable {
 final class AgentsModel: ObservableObject {
     @Published private(set) var agents: [AgentInfo] = []
     @Published private(set) var problem: String?
+    @Published private(set) var limits: PlanLimits?
 
     private let queue = DispatchQueue(label: "io.github.travelingflwr.RexTail.agents", qos: .utility)
     private var timer: Timer?
@@ -56,6 +78,13 @@ final class AgentsModel: ObservableObject {
     private var hostDownUntil: [String: Date] = [:]
     private let hostLock = NSLock()
 
+    // Status lines per agent, newest first, fed by polling and Rex's event stream.
+    private var trails: [String: [TrailEntry]] = [:]
+    private let trailLock = NSLock()
+    private var portsCache: [String: (ports: [Int], at: Date)] = [:]
+    private var streams: [String: EventStream] = [:]
+    private var pendingRefresh = false
+
     private let home = FileManager.default.homeDirectoryForCurrentUser
 
     func start() {
@@ -69,8 +98,10 @@ final class AgentsModel: ObservableObject {
         queue.async { [weak self] in
             guard let self else { return }
             let (found, problem) = self.collect()
+            let limits = self.latestLimits()
             DispatchQueue.main.async {
                 if self.agents != found { self.agents = found }
+                if self.limits != limits { self.limits = limits }
                 if self.problem != problem { self.problem = problem }
                 self.refreshing = false
             }
@@ -105,6 +136,12 @@ final class AgentsModel: ObservableObject {
             hosts = [RexHost(label: nil, icon: nil)] + listed
             for host in listed where bridges[host.label!] == nil {
                 bridges[host.label!] = RemoteBridge(sshHost: host.sshAlias!)
+            }
+            for host in hosts where streams[host.label ?? ""] == nil {
+                let label = host.label
+                streams[host.label ?? ""] = EventStream(args: host.rexArgs) { [weak self] event in
+                    self?.handle(event: event, hostLabel: label)
+                }
             }
         }
 
@@ -206,7 +243,14 @@ final class AgentsModel: ObservableObject {
         if let record = statusRecord, let raw = record["state"] as? String {
             agent.state = AgentState(rexState: raw)
             agent.stateMessage = record["msg"] as? String
+            if let msg = agent.stateMessage {
+                let at = (record["updated_at"] as? String).flatMap(ISO8601.parse) ?? Date()
+                noteStatus(agent.id, msg, at: at)
+            }
         }
+        agent.cwd = cwd
+        agent.trail = trail(for: agent.id)
+        agent.ports = ports(block: bid, host: host, agentPID: Int(pidNumber), key: agent.id)
         return (agent, Int32(pidNumber), cwd)
     }
 
@@ -235,6 +279,18 @@ final class AgentsModel: ObservableObject {
                 a.contextTokens = r["context"] as? Int ?? 0
                 a.contextWindow = r["window"] as? Int
                 a.model = r["model"] as? String
+            }
+            a.recap = (r["recap"] as? String).map(ClaudeLog.trimRecap)
+            a.lastPrompt = r["lastPrompt"] as? String
+            if let p = r["pr"] as? [String: Any], let n = p["number"] as? Int, let url = p["url"] as? String {
+                a.pr = PullRequest(number: n, url: url, repo: p["repo"] as? String)
+            }
+            a.files = r["files"] as? [String] ?? []
+            a.permissionMode = r["mode"] as? String
+            a.branch = r["branch"] as? String
+            if let sl = r["statusline"] as? [String: Any], let info = StatuslineInfo(json: sl, updated: Date()) {
+                a.cost = info.cost; a.effort = info.effort; a.modelName = info.modelName
+                a.contextPercent = info.contextPercent
             }
             return a
         }
@@ -280,6 +336,20 @@ final class AgentsModel: ObservableObject {
         agent.contextTokens = log.contextTokens
         agent.usage = log.usage
         agent.model = log.model
+        agent.sessionUUID = sessionID
+        agent.recap = log.recap
+        agent.lastPrompt = log.lastPrompt
+        agent.pr = log.pr
+        agent.files = log.files
+        agent.permissionMode = log.permissionMode
+        agent.branch = log.branch
+        agent.cost = log.savedCost
+        if let s = StatuslineInfo.read(sessionID: sessionID, home: home) {
+            agent.cost = s.cost
+            agent.effort = s.effort
+            agent.modelName = s.modelName
+            agent.contextPercent = s.contextPercent
+        }
     }
 
     private func claudeTranscript(sessionID: String, cwd: String) -> String? {
@@ -356,6 +426,84 @@ final class AgentsModel: ObservableObject {
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
         let t = info.kp_proc.p_starttime
         return Date(timeIntervalSince1970: TimeInterval(t.tv_sec) + TimeInterval(t.tv_usec) / 1_000_000)
+    }
+
+    // MARK: Live status
+
+    private func noteStatus(_ id: String, _ msg: String, at date: Date) {
+        let text = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        trailLock.lock(); defer { trailLock.unlock() }
+        var t = trails[id] ?? []
+        if t.first?.message == text { return }
+        t.insert(TrailEntry(message: text, date: date), at: 0)
+        if t.count > 8 { t.removeLast(t.count - 8) }
+        trails[id] = t
+    }
+
+    private func trail(for id: String) -> [TrailEntry] {
+        trailLock.lock(); defer { trailLock.unlock() }
+        return trails[id] ?? []
+    }
+
+    /// An event from `rex events --all`: status changes land in the trail at
+    /// once and prompt a quick refresh; port changes drop the cached ports.
+    private func handle(event: [String: Any], hostLabel: String?) {
+        guard let outer = event["payload"] as? [String: Any],
+              let ev = outer["event"] as? [String: Any], ev["type"] as? String == "block_event",
+              let be = ev["payload"] as? [String: Any], let bid = be["block_id"] as? String,
+              let name = be["name"] as? String else { return }
+        let id = "\(hostLabel ?? "local")/\(bid)"
+        switch name {
+        case "program_status_changed":
+            if let rec = (be["payload"] as? [String: Any])?["record"] as? [String: Any], let msg = rec["msg"] as? String {
+                noteStatus(id, msg, at: (rec["updated_at"] as? String).flatMap(ISO8601.parse) ?? Date())
+            }
+        case "ports_changed":
+            trailLock.lock(); portsCache[id] = nil; trailLock.unlock()
+        case "program_status_removed", "child_exited", "title_changed":
+            break
+        default:
+            return
+        }
+        DispatchQueue.main.async { self.soon() }
+    }
+
+    /// Refreshes shortly, folding a burst of events into one pass.
+    private func soon() {
+        guard !pendingRefresh else { return }
+        pendingRefresh = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            self.pendingRefresh = false
+            self.refresh()
+        }
+    }
+
+    /// Ports the agent's pane listens on (dev servers), leaving out the agent's own.
+    private func ports(block bid: String, host: RexHost, agentPID: Int, key: String) -> [Int] {
+        trailLock.lock(); let cached = portsCache[key]; trailLock.unlock()
+        if let c = cached, Date().timeIntervalSince(c.at) < 60 { return c.ports }
+        let reply = RexCLI.json(host.rexArgs + ["block", "call", "-b", bid, "ports"])
+        let found = (reply?["ports"] as? [[String: Any]] ?? [])
+            .filter { ($0["pid"] as? Int) != agentPID }
+            .compactMap { $0["port"] as? Int }
+        let ports = Array(Set(found)).sorted()
+        trailLock.lock(); portsCache[key] = (ports, Date()); trailLock.unlock()
+        return ports
+    }
+
+    /// Plan limits from whichever session told its status line most recently.
+    private func latestLimits() -> PlanLimits? {
+        let dir = home.appendingPathComponent(".cache/claude-statusline.d")
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let newest = files.filter { $0.pathExtension == "json" }.max { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+        guard let newest, let data = try? Data(contentsOf: newest),
+              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return PlanLimits(json: d["rate_limits"] as? [String: Any])
     }
 
     // MARK: Helpers

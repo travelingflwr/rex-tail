@@ -57,6 +57,14 @@ final class ClaudeLog: IncrementalLog {
     private(set) var turns = 0
     private(set) var contextTokens = 0
     private(set) var model: String?
+    // The story so far: Claude Code's own recap, your last ask, what it touched.
+    private(set) var recap: String?
+    private(set) var lastPrompt: String?
+    private(set) var pr: PullRequest?
+    private(set) var files: [String] = []        // most recent first
+    private(set) var permissionMode: String?
+    private(set) var branch: String?
+    private(set) var savedCost: SessionCost?     // from cost-state, when the status line has none
 
     var usage: TokenUsage {
         usageByMessage.values.reduce(into: TokenUsage()) { sum, u in
@@ -67,11 +75,38 @@ final class ClaudeLog: IncrementalLog {
 
     override func reset() {
         usageByMessage = [:]; turns = 0; contextTokens = 0; model = nil
+        recap = nil; lastPrompt = nil; pr = nil; files = []; permissionMode = nil; branch = nil; savedCost = nil
+    }
+
+    private func touched(_ path: String) {
+        files.removeAll { $0 == path }
+        files.insert(path, at: 0)
+        if files.count > 6 { files.removeLast() }
     }
 
     override func consume(_ entry: [String: Any]) {
         let sidechain = entry["isSidechain"] as? Bool == true
+        if !sidechain, let b = entry["gitBranch"] as? String, !b.isEmpty, b != "HEAD" { branch = b }
         switch entry["type"] as? String {
+        case "system":
+            if entry["subtype"] as? String == "away_summary", let text = entry["content"] as? String {
+                recap = Self.trimRecap(text)
+            }
+        case "last-prompt":
+            if let text = entry["lastPrompt"] as? String { lastPrompt = text }
+        case "pr-link":
+            if let n = entry["prNumber"] as? Int, let url = entry["prUrl"] as? String {
+                pr = PullRequest(number: n, url: url, repo: entry["prRepository"] as? String)
+            }
+        case "permission-mode":
+            permissionMode = entry["permissionMode"] as? String
+        case "cost-state":
+            savedCost = SessionCost(usd: entry["totalCostUSD"] as? Double ?? 0,
+                                    linesAdded: entry["totalLinesAdded"] as? Int ?? 0,
+                                    linesRemoved: entry["totalLinesRemoved"] as? Int ?? 0)
+        case "attachment":
+            if let a = entry["attachment"] as? [String: Any], a["type"] as? String == "edited_text_file",
+               let f = a["filename"] as? String { touched(f) }
         case "assistant":
             guard let message = entry["message"] as? [String: Any],
                   let u = message["usage"] as? [String: Any] else { return }
@@ -86,6 +121,12 @@ final class ClaudeLog: IncrementalLog {
             if !sidechain {
                 contextTokens = usage.total
                 if let m = message["model"] as? String, m != "<synthetic>" { model = m }
+                for part in message["content"] as? [[String: Any]] ?? [] where part["type"] as? String == "tool_use" {
+                    let name = part["name"] as? String ?? ""
+                    if ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(name),
+                       let input = part["input"] as? [String: Any],
+                       let f = (input["file_path"] ?? input["notebook_path"]) as? String { touched(f) }
+                }
             }
         case "user":
             guard !sidechain, entry["isMeta"] as? Bool != true,
@@ -99,6 +140,75 @@ final class ClaudeLog: IncrementalLog {
         default:
             break
         }
+    }
+}
+
+/// Drops Claude Code's "(turn off recaps in /config)" note.
+extension ClaudeLog {
+    static func trimRecap(_ s: String) -> String {
+        var t = s
+        if let r = t.range(of: "(turn off recaps", options: .backwards) { t = String(t[..<r.lowerBound]) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct PullRequest: Equatable {
+    var number: Int
+    var url: String
+    var repo: String?
+    var short: String { "#\(number)" + (repo.map { " " + ($0.split(separator: "/").last.map(String.init) ?? $0) } ?? "") }
+}
+
+struct SessionCost: Equatable {
+    var usd: Double
+    var linesAdded: Int
+    var linesRemoved: Int
+}
+
+/// What Claude Code last told its status line about one session
+/// (~/.cache/claude-statusline.d/<session>.json, written by claude-statusline).
+struct StatuslineInfo: Equatable {
+    var cost: SessionCost
+    var effort: String?
+    var modelName: String?
+    var contextPercent: Int?
+    var limits: PlanLimits?
+    var updated: Date
+
+    init?(json d: [String: Any], updated: Date) {
+        guard let c = d["cost"] as? [String: Any] else { return nil }
+        cost = SessionCost(usd: (c["total_cost_usd"] as? NSNumber)?.doubleValue ?? 0,
+                           linesAdded: c["total_lines_added"] as? Int ?? 0,
+                           linesRemoved: c["total_lines_removed"] as? Int ?? 0)
+        effort = (d["effort"] as? [String: Any])?["level"] as? String
+        modelName = (d["model"] as? [String: Any])?["display_name"] as? String
+        contextPercent = ((d["context_window"] as? [String: Any])?["used_percentage"] as? NSNumber)?.intValue
+        limits = PlanLimits(json: d["rate_limits"] as? [String: Any])
+        self.updated = updated
+    }
+
+    static func read(sessionID: String, home: URL) -> StatuslineInfo? {
+        let url = home.appendingPathComponent(".cache/claude-statusline.d/\(sessionID).json")
+        guard let data = try? Data(contentsOf: url),
+              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        return StatuslineInfo(json: d, updated: mod)
+    }
+}
+
+/// Plan usage: the 5-hour session window and the weekly one.
+struct PlanLimits: Equatable {
+    var session: Int
+    var sessionResets: Date?
+    var weekly: Int
+    var weeklyResets: Date?
+
+    init?(json d: [String: Any]?) {
+        guard let d, let five = d["five_hour"] as? [String: Any], let week = d["seven_day"] as? [String: Any] else { return nil }
+        session = (five["used_percentage"] as? NSNumber)?.intValue ?? 0
+        sessionResets = (five["resets_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        weekly = (week["used_percentage"] as? NSNumber)?.intValue ?? 0
+        weeklyResets = (week["resets_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
     }
 }
 
