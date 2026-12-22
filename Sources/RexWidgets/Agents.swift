@@ -72,7 +72,7 @@ enum AgentState: Int, Comparable {
         }
     }
 
-    /// ◆ ✖ ● ◐ ○, the shapes Gadwall's panel in Rex and Nod use, so the state
+    /// ◆ ✖ ● ◐ ○, the shapes Gadwall's panel in Rex and its iPhone app use, so the state
     /// never rests on color alone.
     var symbol: String {
         switch self {
