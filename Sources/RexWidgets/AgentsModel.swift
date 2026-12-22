@@ -21,6 +21,8 @@ struct AgentInfo: Identifiable, Equatable {
     var sessionLabel: String
     var windowID: String
     var kind: AgentKind
+    /// What the program calls itself, for a kind of .other.
+    var app: String?
     var title: String
     var folder: String
     var state: AgentState
@@ -55,8 +57,9 @@ struct TrailEntry: Equatable {
     var date: Date
 }
 
-/// Finds Claude Code and Codex running in Rex panes, on this Mac and on every
-/// Rex host, and reads their usage.
+/// Finds the agents running in Rex panes, on this Mac and on every Rex host:
+/// Claude Code and Codex with their usage, and any other program that reports
+/// its status to Rex.
 final class AgentsModel: ObservableObject {
     @Published private(set) var agents: [AgentInfo] = []
     @Published private(set) var problem: String?
@@ -229,16 +232,19 @@ final class AgentsModel: ObservableObject {
             kind = .claude
         } else if names.contains(where: { $0.hasPrefix("codex") }) || paths.contains("codex") || statusApp.contains("codex") {
             kind = .codex
+        } else if statusRecord != nil {
+            kind = .other
         } else {
             return nil
         }
+        let app = kind == .other ? (statusApp.isEmpty ? names.first : statusApp) : nil
 
         let cwd = fg["cwd"] as? String ?? ""
         let title = tabName ?? (RexCLI.json(host.rexArgs + ["block", "call", "-b", bid, "title"])?["title"] as? String)
-            .flatMap { $0.isEmpty ? nil : $0 } ?? kind.rawValue
+            .flatMap { $0.isEmpty ? nil : $0 } ?? app ?? kind.rawValue
         var agent = AgentInfo(
             blockID: bid, hostLabel: host.label, hostIcon: host.icon, sessionID: sid, sessionLabel: sessionLabel,
-            windowID: wid, kind: kind, title: Self.cleanTitle(title), folder: (cwd as NSString).lastPathComponent,
+            windowID: wid, kind: kind, app: app, title: Self.cleanTitle(title), folder: (cwd as NSString).lastPathComponent,
             state: .unknown)
         if let record = statusRecord, let raw = record["state"] as? String {
             agent.state = AgentState(rexState: raw)
@@ -259,10 +265,11 @@ final class AgentsModel: ObservableObject {
     private func fillRemote(_ found: [(AgentInfo, Int32, String)], host: RexHost) -> [AgentInfo] {
         let agents = found.map { $0.0 }
         guard !found.isEmpty, let bridge = bridges[host.label ?? ""] else { return agents }
-        let request: [[String: Any]] = found.map { agent, pid, cwd in
+        // The reader knows Claude Code's and Codex's logs only.
+        let request: [[String: Any]] = found.filter { $0.0.kind != .other }.map { agent, pid, cwd in
             ["id": agent.blockID, "kind": agent.kind == .claude ? "claude" : "codex", "pid": Int(pid), "cwd": cwd]
         }
-        guard let reply = bridge.query(request) else { return agents } // status only
+        guard !request.isEmpty, let reply = bridge.query(request) else { return agents } // status only
         return agents.map { agent in
             guard let r = reply[agent.blockID], r["error"] == nil else { return agent }
             var a = agent
@@ -308,6 +315,8 @@ final class AgentsModel: ObservableObject {
             case .codex:
                 livePIDs.insert(pid)
                 fillCodex(&a, pid: pid, cwd: cwd, live: &liveCodex)
+            case .other:
+                break
             }
             return a
         }

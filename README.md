@@ -9,8 +9,7 @@ Rex's Tail is a separate, independent app, not made by Superlogical. It doesn't 
 ## Widgets
 
 - **Weather.** Current conditions for your Mac's location from [Open-Meteo](https://open-meteo.com), which is free and needs no API key.
-- **Agents.** Every Claude Code and Codex session running in a Rex pane, on this Mac and on any Rex host you're connected to. Each card shows:
-  - status: working, needs you, or idle
+- **Agents.** Every Claude Code and Codex session running in a Rex pane, on this Mac and on any Rex host you're connected to, and any other agent that reports its status to Rex (OpenCode, Pi and so on; status only). They're grouped by state, with the same shapes and colors as Gadwall's panel in Rex: ◆ needs you, ✖ trouble, ● done, ◐ working, ○ idle. Each Claude Code and Codex card shows:
   - how long it has been running
   - the number of turns
   - context size and output tokens; hover for the full token breakdown

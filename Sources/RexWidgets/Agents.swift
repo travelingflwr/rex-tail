@@ -4,12 +4,16 @@ import SwiftUI
 enum AgentKind: String {
     case claude = "Claude Code"
     case codex = "Codex"
+    /// Any other program that reports its status to Rex, such as OpenCode or
+    /// Pi: its state and status lines, without usage (AgentInfo.app names it).
+    case other = "Agent"
 
     /// Apps whose icon stands for this agent, best match first.
     private var iconBundleIDs: [String] {
         switch self {
         case .claude: ["com.anthropic.claudefordesktop"]
         case .codex: ["com.openai.codex", "com.openai.chat"]
+        case .other: []
         }
     }
 
@@ -17,6 +21,7 @@ enum AgentKind: String {
         switch self {
         case .claude: "sparkle"
         case .codex: "chevron.left.forwardslash.chevron.right"
+        case .other: "terminal"
         }
     }
 
@@ -35,7 +40,7 @@ enum AgentKind: String {
 }
 
 enum AgentState: Int, Comparable {
-    case waiting = 0, working, idle, unknown // sort order: needs you first
+    case waiting = 0, error, done, working, unknown, idle // sort order: needs you first
 
     static func < (a: AgentState, b: AgentState) -> Bool { a.rawValue < b.rawValue }
 
@@ -43,9 +48,13 @@ enum AgentState: Int, Comparable {
         let s = raw.lowercased()
         if ["wait", "input", "attention", "permission", "approv", "ask", "blocked"].contains(where: s.contains) {
             self = .waiting
+        } else if ["error", "fail"].contains(where: s.contains) {
+            self = .error
         } else if ["work", "busy", "run", "think", "generat"].contains(where: s.contains) {
             self = .working
-        } else if ["idle", "done", "ready", "complete", "finish"].contains(where: s.contains) {
+        } else if ["done", "complete", "finish"].contains(where: s.contains) {
+            self = .done
+        } else if ["idle", "ready"].contains(where: s.contains) {
             self = .idle
         } else {
             self = .unknown
@@ -55,25 +64,60 @@ enum AgentState: Int, Comparable {
     var label: String {
         switch self {
         case .waiting: "Needs you"
+        case .error: "Trouble"
         case .working: "Working"
+        case .done: "Done"
         case .idle: "Idle"
         case .unknown: "Running"
         }
     }
 
+    /// ◆ ✖ ● ◐ ○, the shapes Gadwall's panel in Rex and Nod use, so the state
+    /// never rests on color alone.
+    var symbol: String {
+        switch self {
+        case .waiting: "diamond.fill"
+        case .error: "xmark"
+        case .done: "circle.fill"
+        case .working, .unknown: "circle.lefthalf.filled"
+        case .idle: "circle"
+        }
+    }
+
     var color: Color {
         switch self {
-        case .waiting: .orange
-        case .working: .green
-        case .idle: .secondary
-        case .unknown: .blue
+        case .waiting: Tone.magenta
+        case .error: Tone.red
+        case .done: Tone.green
+        case .working, .unknown: Tone.yellow
+        case .idle: Tone.blue
         }
+    }
+}
+
+/// The states' colors, the same as NodKit's Theme: deep enough to read on
+/// white, bright at night.
+enum Tone {
+    static let magenta = dynamic(0xb8247f, 0xff72c6)
+    static let red = dynamic(0xc92f35, 0xff6f6f)
+    static let green = dynamic(0x23803e, 0x5fd38a)
+    static let yellow = dynamic(0x8f6200, 0xf5c84c)
+    static let blue = dynamic(0x2f6bd6, 0x74aaff)
+    /// Text and shapes on a fill of any of these.
+    static let on = dynamic(0xffffff, 0x16162a)
+
+    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light) })
+    }
+    private static func rgb(_ hex: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255, alpha: 1)
     }
 }
 
 // MARK: Views (AgentCards.swift)
 
-/// The agent's app icon with its status dot as a corner badge.
+/// The agent's app icon with its state's shape as a corner badge.
 struct AgentIcon: View {
     let kind: AgentKind
     let state: AgentState
@@ -93,26 +137,29 @@ struct AgentIcon: View {
         }
         .frame(width: 26, height: 26)
         .overlay(alignment: .bottomTrailing) {
-            StatusDot(state: state)
-                .padding(1.5)
+            StateIcon(state: state, size: 8)
+                .padding(2)
                 .background(Circle().fill(.background))
                 .offset(x: 3, y: 3)
         }
     }
 }
 
-struct StatusDot: View {
+struct StateIcon: View {
     let state: AgentState
+    var size: CGFloat = 10
+    var color: Color?
     @State private var pulse = false
 
     var body: some View {
-        Circle()
-            .fill(state.color)
-            .frame(width: 8, height: 8)
-            .opacity(state == .working && pulse ? 0.35 : 1)
+        Image(systemName: state.symbol)
+            .font(.system(size: size, weight: .bold))
+            .foregroundStyle(color ?? state.color)
+            .opacity(state == .working && pulse ? 0.45 : 1)
             .animation(state == .working ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default,
                        value: pulse)
             .onAppear { pulse = true }
+            .accessibilityLabel(state.label)
     }
 }
 
