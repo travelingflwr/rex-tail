@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- The Gadwall icon: a gadwall (it's a duck) in one thin line of the state colors,
+     nodding, with the "needs you" diamond for an eye and a timeline for a wing. -->
+<defs>
+<linearGradient id="f" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#374247"/>
+<stop offset="1" stop-color="#1e2326"/>
+</linearGradient>
+<linearGradient id="r" gradientUnits="userSpaceOnUse" x1="0" y1="220" x2="0" y2="850">
+<stop offset="0" stop-color="#e67e80"/>
+<stop offset=".27" stop-color="#dbbc7f"/>
+<stop offset=".52" stop-color="#a7c080"/>
+<stop offset=".76" stop-color="#7fbbb3"/>
+<stop offset="1" stop-color="#d699b6"/>
+</linearGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#f)"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(-4 -22)">
+<path d="M872 436C800 430 752 392.4 722 339.6C680 248 606 206 524 220C414 240 352 334 374 440C392 524 410 566 362 620C318 668 240 676 158 654C182 786 304 850 470 850C676 850 800 756 800 628C800 566 758 526 712 513.0C750 508.6 806 508 872 500Z" stroke="url(#r)" stroke-width="64"/>
+<path d="M566 322.5L624 380.5L566 438.5L508 380.5Z" fill="#d699b6" stroke="#d699b6" stroke-width="16.240000000000002"/>
+<path d="M380 700H470" stroke="#dbbc7f" stroke-width="50"/>
+<path d="M470 700H540" stroke="#a7c080" stroke-width="50"/>
+<path d="M540 700H640" stroke="#7fbbb3" stroke-width="50"/>
+</g>
+</g>
+</svg>

@@ -20,6 +20,7 @@ cp .build/release/RexWidgets "$APP/Contents/MacOS/RexWidgets"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/agent_reader.py "$APP/Contents/Resources/agent_reader.py"
 cp Resources/menubar.svg "$APP/Contents/Resources/menubar.svg"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" # scripts/make-icon.swift draws it from assets/icon.svg
 
 IDENTITY="${SIGN_IDENTITY:-Apple Development}"
 if [ "$IDENTITY" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
