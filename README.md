@@ -13,8 +13,9 @@ Rex's Tail is a separate, independent app, not made by Superlogical. It doesn't 
   - how long it has been running
   - the number of turns
   - context size and output tokens; hover for the full token breakdown
+  - a timeline of its states since the Tail started, how much of that time it was working, and its last steps
 
-  Click a card to jump to that pane.
+  Click a card to open it, and double-click to jump to that pane.
 - **Hosts.** The Rex version on this Mac and on each Rex host: what's running, what's installed, and whether a newer release is out. Where a host allows it, **Upgrade** installs the newer `rex` package and **Restart** restarts its Rex server. Both always ask first and list exactly what they'll do (see How it works). The question goes to Rex's command palette, so it reaches every Rex app you have open, on the Mac, an iPad or a phone, and the first answer wins. When no Rex app can show it yet, Rex's Tail asks with a dialog on the Mac instead. **Update Everything** at the bottom runs the Update Everything… action from your Rex config (`update_all.lua`) as the Rex app on this Mac, which opens the run in its own session.
 
 ## How it works

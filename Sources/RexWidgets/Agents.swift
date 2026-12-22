@@ -95,16 +95,24 @@ enum AgentState: Int, Comparable {
     }
 }
 
-/// The states' colors, the same as NodKit's Theme: deep enough to read on
-/// white, bright at night.
+extension AgentState {
+    /// For its history.
+    var stage: Stage {
+        Stage(name: label, symbol: symbol, color: color, loud: self == .waiting || self == .error,
+              working: self == .working || self == .unknown)
+    }
+}
+
+/// The states' colors, the same as NodKit's Theme: Everforest Dark Hard's at
+/// night, and deeper ones by day, since its light colors are faint as text.
 enum Tone {
-    static let magenta = dynamic(0xb8247f, 0xff72c6)
-    static let red = dynamic(0xc92f35, 0xff6f6f)
-    static let green = dynamic(0x23803e, 0x5fd38a)
-    static let yellow = dynamic(0x8f6200, 0xf5c84c)
-    static let blue = dynamic(0x2f6bd6, 0x74aaff)
+    static let magenta = dynamic(0xa83f86, 0xd699b6)
+    static let red = dynamic(0xc53b36, 0xe67e80)
+    static let green = dynamic(0x5a6b00, 0xa7c080)
+    static let yellow = dynamic(0x8a6300, 0xdbbc7f)
+    static let blue = dynamic(0x2a6f95, 0x7fbbb3)
     /// Text and shapes on a fill of any of these.
-    static let on = dynamic(0xffffff, 0x16162a)
+    static let on = dynamic(0xffffff, 0x272e33)
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light) })

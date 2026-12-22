@@ -63,6 +63,8 @@ struct TrailEntry: Equatable {
 final class AgentsModel: ObservableObject {
     @Published private(set) var agents: [AgentInfo] = []
     @Published private(set) var problem: String?
+    /// It has looked at least once, so an empty list means no agents.
+    @Published private(set) var looked = false
     @Published private(set) var limits: PlanLimits?
 
     private let queue = DispatchQueue(label: "io.github.travelingflwr.RexTail.agents", qos: .utility)
@@ -104,9 +106,11 @@ final class AgentsModel: ObservableObject {
             let limits = self.latestLimits()
             DispatchQueue.main.async {
                 if self.agents != found { self.agents = found }
+                MainActor.assumeIsolated { StateHistory.shared.note(found.map { ($0.id, $0.state.stage) }) }
                 if self.limits != limits { self.limits = limits }
                 if self.problem != problem { self.problem = problem }
                 self.refreshing = false
+                if !self.looked { self.looked = true }
             }
         }
     }

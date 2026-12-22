@@ -11,21 +11,24 @@ struct AgentsWidget: View {
     @ObservedObject var model: AgentsModel
     /// Cards the user opened or closed by hand; the rest follow their state.
     @State private var opened: [String: Bool] = [:]
+    @ObservedObject private var history = StateHistory.shared
 
     var body: some View {
         WidgetCard(title: "Agents", systemImage: "sparkles") {
             if let problem = model.problem {
                 Text(problem).foregroundStyle(.secondary)
             } else if model.agents.isEmpty {
-                Text("No agents running in Rex.").foregroundStyle(.secondary)
+                Text(model.looked ? "No agents running in Rex." : "Looking for agents…").foregroundStyle(.secondary)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 10) {
                     counts
+                    RainbowRule([Tone.red, Tone.yellow, Tone.green, Tone.blue, Tone.magenta])
                     summary
                     ForEach(groups, id: \.state) { group in
                         GroupHeader(state: group.state, count: group.agents.count)
                         ForEach(group.agents) { agent in
-                            AgentCard(agent: agent, open: binding(for: agent)) { model.jump(to: agent) }
+                            AgentCard(agent: agent, open: binding(for: agent),
+                                      log: history.logs[agent.id] ?? [], span: history.span()) { model.jump(to: agent) }
                         }
                     }
                 }
@@ -65,8 +68,8 @@ struct AgentsWidget: View {
         let costs = model.agents.compactMap { $0.cost?.usd }
         HStack(spacing: 10) {
             if let l = model.limits {
-                LimitMeter(label: "Session", percent: l.session, resets: l.sessionResets, tint: .blue)
-                LimitMeter(label: "Weekly", percent: l.weekly, resets: l.weeklyResets, tint: .purple)
+                LimitMeter(label: "Session", percent: l.session, resets: l.sessionResets, tint: Tone.blue)
+                LimitMeter(label: "Weekly", percent: l.weekly, resets: l.weeklyResets, tint: Tone.magenta)
             }
             if !costs.isEmpty {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -140,27 +143,28 @@ struct Meter: View {
 struct AgentCard: View {
     let agent: AgentInfo
     @Binding var open: Bool
+    let log: [Step]
+    let span: TimeInterval
     let onJump: () -> Void
     @State private var hovering = false
 
-    /// The title row is filled with the state's color when it's waiting on
-    /// you, and under the pointer.
-    private var filled: Bool { agent.state == .waiting || hovering }
+    /// The panel is calm by default. A pill of color holds the name of an
+    /// agent that wants you, and of the one under the pointer.
+    private var loud: Bool { agent.state == .waiting || agent.state == .error }
+    private var filled: Bool { loud || hovering }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
             header
-                .padding(.horizontal, 9).padding(.vertical, 6)
-                .background(filled ? agent.state.color : .clear)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 if agent.state == .waiting {
                     ask
                 } else if let msg = agent.stateMessage, !msg.isEmpty, agent.state == .working || agent.state == .error {
-                    Text(msg)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(agent.state.color)
-                        .lineLimit(agent.state == .error ? 3 : 1)
+                    Text(msg).lineLimit(3).italic()
+                        .font(.system(size: 11))
+                        .foregroundStyle(agent.state == .error ? agent.state.color : .secondary)
                 }
+                HistoryView(log: log, span: span, steps: loud || open)
                 if let recap = agent.recap {
                     Text(recap)
                         .font(.system(size: 11))
@@ -171,14 +175,11 @@ struct AgentCard: View {
                 if agent.hasStats || agent.cost != nil { numbers }
                 if open { details }
             }
-            .padding(.horizontal, 9)
-            .padding(.top, filled ? 7 : 0).padding(.bottom, 9)
+            .padding(.leading, 8)
         }
+        .padding(.leading, 10).padding(.bottom, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 4)
-        .background(alignment: .leading) { Rectangle().fill(agent.state.color).frame(width: 4) }
-        .background(.quaternary.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(Brace().stroke(agent.state.color, lineWidth: loud ? 1.5 : 1))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onJump)
@@ -194,6 +195,9 @@ struct AgentCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(agent.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        .foregroundStyle(filled ? Tone.on : .primary)
+                        .padding(.horizontal, filled ? 8 : 0).padding(.vertical, 1.5)
+                        .background(filled ? agent.state.color : .clear, in: Capsule())
                     Spacer(minLength: 4)
                     if let when = lastChange {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
@@ -208,11 +212,10 @@ struct AgentCard: View {
                 }
                 Text(subtitle)
                     .font(.system(size: 10.5))
-                    .opacity(filled ? 0.85 : 0.65)
+                    .opacity(0.65)
                     .lineLimit(1)
             }
         }
-        .foregroundStyle(filled ? Tone.on : .primary)
     }
 
     private var subtitle: String {
@@ -241,7 +244,7 @@ struct AgentCard: View {
         }
         .padding(7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tone.magenta.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(Tone.magenta.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var numbers: some View {
@@ -249,7 +252,7 @@ struct AgentCard: View {
             if let fraction = contextFraction {
                 HStack(spacing: 6) {
                     Text("ctx").foregroundStyle(.tertiary)
-                    Meter(fraction: fraction, tint: fraction > 0.85 ? Tone.red : fraction > 0.65 ? Tone.yellow : .blue)
+                    Meter(fraction: fraction, tint: fraction > 0.85 ? Tone.red : fraction > 0.65 ? Tone.yellow : Tone.blue)
                     Text(contextText).foregroundStyle(.secondary).monospacedDigit()
                 }
                 .font(.system(size: 10))
@@ -355,8 +358,7 @@ private struct Tile: View {
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 3)
-        .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.vertical, 1)
     }
 }
 
